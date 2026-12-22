@@ -8,7 +8,7 @@ import { matchRecipe } from "../shared/match";
 
 // The schema lives in each entry (index.ts, dev.ts): Spacefast reads it from the entry's source.
 
-const ALL = ["me", "week", "list", "meals", "recipe", "ingredients", "photos"];
+const ALL = ["me", "inviteInfo", "week", "list", "meals", "recipe", "ingredients", "photos"];
 
 type Ctx = { auth: { requireSignedIn(): { userId: string; displayName: string } }; db: any };
 
@@ -458,6 +458,13 @@ export const mutations = {
       const myName = clean(displayName, 40);
       if (!myName) throw new Error("Enter a name.");
       await ctx.db.members.update(member.id, { displayName: myName });
+      // Copies of the name already stored on suggestions and cooks follow the rename.
+      const [suggestions, plans] = await Promise.all([
+        ctx.db.suggestions.withIndex("by_family_date", (r) => r.eq("familyId", member.familyId)).collect(),
+        ctx.db.dayPlans.withIndex("by_family_date", (r) => r.eq("familyId", member.familyId)).collect(),
+      ]);
+      for (const s of suggestions) if (s.byUser === member.userId && s.byName !== myName) await ctx.db.suggestions.update(s.id, { byName: myName });
+      for (const p of plans) if (p.chefId === member.userId && p.chefName !== myName) await ctx.db.dayPlans.update(p.id, { chefName: myName });
       ctx.invalidate(...ALL);
     }),
 
@@ -466,7 +473,7 @@ export const mutations = {
       if (family.ownerId !== me.userId) throw new Error("Only the person who started the family can reset the link.");
       const inviteCode = await makeInviteCode(ctx, me.userId);
       await ctx.db.families.update(family.id, { inviteCode });
-      ctx.invalidate("me");
+      ctx.invalidate("me", "inviteInfo");
     }),
 
     suggestMeal: mutation(async (ctx, date: string, title: string, ingredientsText: string) => {
@@ -644,14 +651,15 @@ export const mutations = {
       ctx.invalidate(...ALL);
     }),
 
-    toggleVote: mutation(async (ctx, suggestionId: string) => {
+    // Says what it means (vote on or off), so a double tap or a resend can't flip it back.
+    setVote: mutation(async (ctx, suggestionId: string, on: boolean) => {
       const { me, familyId } = await requireFamily(ctx as any);
       const s = await ctx.db.suggestions.get(suggestionId);
       if (!s || s.familyId !== familyId) throw new Error("That suggestion is gone.");
       const votes = await ctx.db.votes.withIndex("by_suggestion", (r) => r.eq("suggestionId", s.id)).collect();
-      const mine = votes.find((v) => v.userId === me.userId);
-      if (mine) await ctx.db.votes.delete(mine.id);
-      else await ctx.db.votes.insert({ familyId, suggestionId: s.id, date: s.date, userId: me.userId });
+      const mine = votes.filter((v) => v.userId === me.userId);
+      if (!on) for (const v of mine) await ctx.db.votes.delete(v.id);
+      else if (!mine.length) await ctx.db.votes.insert({ familyId, suggestionId: s.id, date: s.date, userId: me.userId });
       ctx.invalidate("week");
     }),
 
@@ -664,12 +672,14 @@ export const mutations = {
       ctx.invalidate("week");
     }),
 
+    // Picks this suggestion for the day, or clears the pick when suggestionId is empty. Never a toggle.
     pickMeal: mutation(async (ctx, date: string, suggestionId: string) => {
       const { familyId } = await requireFamily(ctx as any);
       const d = needDate(date);
       const plan = await ensurePlan(ctx as any, familyId, d);
+      if (suggestionId && plan.pickedSuggestionId === suggestionId) return; // already picked: nothing to do
       await clearSource(ctx as any, familyId, d);
-      if (!suggestionId || plan.pickedSuggestionId === suggestionId) {
+      if (!suggestionId) {
         await ctx.db.dayPlans.update(plan.id, { pickedSuggestionId: null, pickedTitle: null });
       } else {
         const s = await ctx.db.suggestions.get(suggestionId);
@@ -738,14 +748,15 @@ export const mutations = {
       ctx.invalidate("list", "ingredients");
     }),
 
-    toggleItem: mutation(async (ctx, key: string) => {
+    // Ticks or unticks an item, as asked. Sending it twice does no harm.
+    setChecked: mutation(async (ctx, key: string, on: boolean) => {
       const { member, familyId } = await requireFamily(ctx as any);
       const k = String(key ?? "").slice(0, 200);
       const cat = await loadCatalog(ctx as any, familyId);
       const checks = await ctx.db.listChecks.withIndex("by_family", (r) => r.eq("familyId", familyId)).collect();
       const mine = checks.filter((c) => canonKey(cat, c.key as string) === k);
-      if (mine.length) for (const c of mine) await ctx.db.listChecks.delete(c.id);
-      else await ctx.db.listChecks.insert({ familyId, key: k, byName: member.displayName });
+      if (!on) for (const c of mine) await ctx.db.listChecks.delete(c.id);
+      else if (!mine.length) await ctx.db.listChecks.insert({ familyId, key: k, byName: member.displayName });
       ctx.invalidate("list");
     }),
 

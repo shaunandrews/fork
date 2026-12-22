@@ -1,7 +1,8 @@
 // Meal photos: one per meal name, per family. A family takes or uploads one, or
 // picks one from image search (Wikimedia Commons and Openverse, both free, no key).
 // Picked search results are copied into Fork's own storage, so they stay put.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { storage } from "@spacefast/zero/client";
 import { api, ErrorLine, useRunner } from "./index";
 import { Button, Icon, Sheet, sheetAction } from "./ui";
@@ -12,9 +13,18 @@ export type Photos = Record<string, Photo>;
 /** Same key the server uses: lowercase, single spaces. */
 export const mealKey = (title: string) => String(title).replace(/\s+/g, " ").trim().toLowerCase();
 
-/** The family's photos, keyed by meal name. Empty while loading. */
+const EMPTY: Photos = {};
+const PhotosContext = createContext<Photos>(EMPTY);
+
+/** Reads the family's photos once for everything under it, instead of one request per photo on screen. */
+export function PhotosProvider({ children }: { children: any }) {
+  const photos = ((api as any).useQuery("photos") as Photos | undefined) ?? EMPTY;
+  return <PhotosContext.Provider value={photos}>{children}</PhotosContext.Provider>;
+}
+
+/** The family's photos, keyed by meal name. Empty while loading. Needs a PhotosProvider above it. */
 export function usePhotos(): Photos {
-  return ((api as any).useQuery("photos") as Photos | undefined) ?? {};
+  return useContext(PhotosContext);
 }
 
 export function photoFor(photos: Photos, title: string): Photo | null {

@@ -167,8 +167,8 @@ const devSeed = mutation(async (ctx: any, today: string) => {
   await m.suggestMeal(leo, d(0), "Breakfast for dinner", "");
   const spag = await suggestionId(ctx, d(0), "Spaghetti bolognese");
   const pizza = await suggestionId(ctx, d(0), "Homemade pizza night");
-  for (const who of [maya, leo, alex]) await m.toggleVote(who, spag);
-  await m.toggleVote(sam, pizza);
+  for (const who of [maya, leo, alex]) await m.setVote(who, spag, true);
+  await m.setVote(sam, pizza, true);
   await m.setChef(sam, d(0), true);
   await m.pickMeal(sam, d(0), spag);
 
@@ -183,8 +183,8 @@ const devSeed = mutation(async (ctx: any, today: string) => {
   // Day 3: undecided, votes split. Days 4–6: empty.
   await m.suggestMeal(leo, d(3), "Beef tacos", "");
   await m.suggestMeal(sam, d(3), "Chickpea curry", "");
-  await m.toggleVote(leo, await suggestionId(ctx, d(3), "Beef tacos"));
-  await m.toggleVote(maya, await suggestionId(ctx, d(3), "Chickpea curry"));
+  await m.setVote(leo, await suggestionId(ctx, d(3), "Beef tacos"), true);
+  await m.setVote(maya, await suggestionId(ctx, d(3), "Chickpea curry"), true);
 
   // A family recipe with steps.
   await m.saveRecipe(sam, "", JSON.stringify({
@@ -218,7 +218,7 @@ const devSeed = mutation(async (ctx: any, today: string) => {
     .flatMap((g: any) => g.items ?? [])
     .map((it: any) => it.key)
     .slice(0, 2);
-  for (const k of keys) await m.toggleItem(maya, k);
+  for (const k of keys) await m.setChecked(maya, k, true);
 
   // The Parks: brand new, just Olive, nothing planned.
   await m.createFamily(as(ctx, "olive"), "The Parks", "Olive");
@@ -260,12 +260,12 @@ const mutations = {
     removeIngredient: m.removeIngredient,
     removeMeal: m.removeMeal,
     removeSuggestion: m.removeSuggestion,
-    toggleVote: m.toggleVote,
+    setVote: m.setVote,
     setChef: m.setChef,
     pickMeal: m.pickMeal,
     planAhead: m.planAhead,
     addItem: m.addItem,
-    toggleItem: m.toggleItem,
+    setChecked: m.setChecked,
     removeItem: m.removeItem,
     clearChecked: m.clearChecked,
     setPhoto: m.setPhoto,

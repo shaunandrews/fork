@@ -3,7 +3,8 @@
 // keeps its letters, and all four tabs stay mounted side by side so a swipe shows the real next tab.
 // Screens you drill into (a recipe, an idea, a new recipe) are their own pages.
 import { useLocation } from "@spacefast/zero/client";
-import { api, AppLoading, FamilyPage, Landing, ListPage, Redirect, useUser, WeekPage } from "./index";
+import { AppLoading, FamilyPage, Landing, ListPage, Redirect, useFamily, useMemberAuth, WeekPage } from "./index";
+import { PhotosProvider } from "./photos";
 import { AppFrame, AppPage } from "./layout";
 import { mark } from "./live";
 import { IdeasPage, IngredientsPage, RecipesPage } from "./meals";
@@ -31,13 +32,14 @@ function MealsPane({ path }: { path: string }) {
 }
 
 function SignedInTabs() {
-  const me = api.useQuery("me");
+  const me = useFamily();
   const loc = useLocation();
   if (me === undefined) return <AppLoading />;
   mark("family");
   if (!me.family) return <Redirect to="/start" />;
   if (/^\/meals(\/(ideas|ingredients))?$/.test(loc.pathname)) mealsPath = loc.pathname;
   return (
+    <PhotosProvider>
     <AppFrame
       familyName={me.family.name}
       panes={[
@@ -51,13 +53,15 @@ function SignedInTabs() {
         </AppPage>,
       ]}
     />
+    </PhotosProvider>
   );
 }
 
 export default function TabsApp() {
-  const auth = useUser();
+  const auth = useMemberAuth();
   const loc = useLocation();
-  if (auth.isLoading) return <AppLoading />;
+  // Opened before on this device: show the remembered tabs at once, no splash, while sign-in answers.
+  if (auth.isLoading) return auth.remembered ? <SignedInTabs /> : <AppLoading />;
   mark("signed in");
   if (!auth.signedIn) return loc.pathname === "/" ? <Landing signedIn={false} /> : <Redirect to="/" />;
   return <SignedInTabs />;

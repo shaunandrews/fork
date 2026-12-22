@@ -16,7 +16,9 @@ import {
 } from "@spacefast/zero/client";
 import type app from "../server/index";
 import { addDays, dayName, shortDate, todayLocal } from "../shared/dates";
-import { PhotoButton, PhotoPicker, photoFor, usePhotos } from "./photos";
+import { PhotoButton, PhotoPicker, PhotosProvider, photoFor, usePhotos } from "./photos";
+import { forgetRemembered, hasRemembered, remembering, settleUser } from "./remembered";
+import { tap, useInstant } from "./instant";
 import { showSplash } from "./fridge/splash";
 import { MagnetText, ResinCard } from "./fridge/ui";
 import { parseLine } from "../shared/ingredients";
@@ -44,7 +46,12 @@ import {
 
 // Before the client opens its socket, so the socket is watched from the start (client/live.ts).
 startLive();
-export const api = createClient<typeof app>();
+const zero = createClient<typeof app>();
+// Every query returns last time's result (kept on the device) until live data arrives: client/remembered.ts.
+const rememberedQuery = remembering((name: any, ...args: any[]) => (zero.useQuery as any)(name, ...args));
+export const api = new Proxy(zero, {
+  get: (t, p, r) => (p === "useQuery" ? rememberedQuery : Reflect.get(t, p, r)),
+}) as typeof zero;
 
 // Web font from DESIGN.md: Geist for everything, headings set bold and tight.
 // Zero has no stylesheet hook for @import, so the link goes in once at startup.
@@ -833,7 +840,7 @@ function IngredientsEditor({
 function DayCard({ day, isToday, bare }: { day: Day; isToday: boolean; bare?: boolean }) {
   const photos = usePhotos();
   const [choosing, setChoosing] = useState<string | null>(null);
-  const vote = api.useMutation("toggleVote");
+  const vote = api.useMutation("setVote");
   const pick = api.useMutation("pickMeal");
   const chef = api.useMutation("setChef");
   const remove = api.useMutation("removeSuggestion");
@@ -860,7 +867,7 @@ function DayCard({ day, isToday, bare }: { day: Day; isToday: boolean; bare?: bo
           <Button
            variant="ghost"
             size="sm"
-            onClick={() => void r.run(() => chef(day.date, false))}
+            onClick={() => void r.run(() => tap("week", `chef:${day.date}`, false, () => chef(day.date, false)))}
           >
             Step down
           </Button>
@@ -868,7 +875,7 @@ function DayCard({ day, isToday, bare }: { day: Day; isToday: boolean; bare?: bo
           <Button
            variant="secondary"
             size="sm"
-            onClick={() => void r.run(() => chef(day.date, true))}
+            onClick={() => void r.run(() => tap("week", `chef:${day.date}`, true, () => chef(day.date, true)))}
           >
             {day.chefName ? "I'll cook instead" : "I'll cook"}
           </Button>
@@ -916,7 +923,7 @@ function DayCard({ day, isToday, bare }: { day: Day; isToday: boolean; bare?: bo
               votes={s.votes}
               voted={s.iVoted}
               picked={s.id === day.pickedId}
-              onVote={() => void r.run(() => vote(s.id))}
+              onVote={() => void r.run(() => tap("week", `vote:${s.id}`, !s.iVoted, () => vote(s.id, !s.iVoted)))}
 
               open={open === s.id}
               onOpen={() => setOpen(open === s.id ? null : s.id)}
@@ -947,7 +954,10 @@ function DayCard({ day, isToday, bare }: { day: Day; isToday: boolean; bare?: bo
                     </p>
                   ) : null}
                   <div class="mt-3 flex flex-wrap items-center gap-x-1 gap-y-2">
-                    <Button size="sm" variant={s.id === day.pickedId ? "secondary" : "primary"} onClick={() => void r.run(() => pick(day.date, s.id))}>
+                    <Button size="sm" variant={s.id === day.pickedId ? "secondary" : "primary"} onClick={() => {
+                      const next = s.id === day.pickedId ? "" : s.id;
+                      void r.run(() => tap("week", `pick:${day.date}`, next || null, () => pick(day.date, next)));
+                    }}>
                       {s.id === day.pickedId ? "Unpick" : "Pick for " + (isToday ? "tonight" : dayName(day.date))}
                     </Button>
                     <Button
@@ -997,6 +1007,45 @@ function dayLabel(date: string, today: string) {
   return dayName(date);
 }
 
+/** What live data says for a tap's id (pick:date, chef:date, vote:suggestion). */
+function weekActual(week: Day[], id: string): unknown {
+  const [kind, ref] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+  if (kind === "vote") {
+    for (const d of week) for (const s of d.suggestions) if (s.id === ref) return s.iVoted;
+    return undefined;
+  }
+  const day = week.find((d) => d.date === ref);
+  if (!day) return undefined;
+  return kind === "pick" ? day.pickedId ?? null : day.iAmChef;
+}
+
+/** The week with your taps that the server hasn't confirmed yet laid over it (client/instant.ts). */
+function withTaps(week: Day[], taps: Map<string, unknown>, myName: string): Day[] {
+  if (!taps.size) return week;
+  return week.map((day) => {
+    let d = day;
+    const pick = taps.get(`pick:${day.date}`);
+    if (pick !== undefined) {
+      const s = day.suggestions.find((x) => x.id === pick);
+      d = { ...d, pickedId: (pick as string | null) || null, pickedTitle: s?.title ?? null };
+    }
+    const chef = taps.get(`chef:${day.date}`);
+    if (chef === true) d = { ...d, chefName: myName, iAmChef: true };
+    else if (chef === false && d.iAmChef) d = { ...d, chefName: null, iAmChef: false };
+    const voted = day.suggestions.some((s) => taps.has(`vote:${s.id}`));
+    if (voted)
+      d = {
+        ...d,
+        suggestions: d.suggestions.map((s) => {
+          const on = taps.get(`vote:${s.id}`);
+          if (on === undefined || on === s.iVoted) return s;
+          return { ...s, iVoted: on as boolean, votes: s.votes + (on ? 1 : -1) };
+        }),
+      };
+    return d;
+  });
+}
+
 /** The meal a day is showing: the pick, or the top idea so far. */
 function leadOf(day: Day) {
   return day.suggestions.find((s) => s.id === day.pickedId) ?? day.suggestions[0] ?? null;
@@ -1019,7 +1068,7 @@ function TonightHero({ day, onOpen }: { day: Day; onOpen: () => void }) {
     : "No ideas yet";
   const action =
     lead && picked && !day.chefName ? (
-      <Button type="button" class={pic ? "bg-white text-black hover:bg-white/90" : ""} disabled={r.busy} onClick={() => void r.run(() => chef(day.date, true))}>
+      <Button type="button" class={pic ? "bg-white text-black hover:bg-white/90" : ""} onClick={() => void r.run(() => tap("week", `chef:${day.date}`, true, () => chef(day.date, true)))}>
         I'll cook
       </Button>
     ) : (
@@ -1096,13 +1145,16 @@ export function WeekPage() {
   const today = todayLocal();
   const [offset, setOffset] = useState(0);
   const start = addDays(today, offset * 7);
-  const week = api.useQuery("week", start, 7);
+  const live = api.useQuery("week", start, 7);
+  const me = api.useQuery("me");
+  const taps = useInstant("week", live, (id) => weekActual(live ?? [], id));
   const planAhead = api.useMutation("planAhead");
   const [openDate, setOpenDate] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const r = useRunner();
   usePageTitle("Week");
-  if (week === undefined) return <Loading />;
+  if (live === undefined) return <Loading />;
+  const week = withTaps(live, taps, me?.displayName ?? "You");
   const first = offset === 0 ? week[0] : null;
   const rest = offset === 0 ? week.slice(1) : week;
   const open = week.find((d) => d.date === openDate) ?? null;
@@ -1205,10 +1257,33 @@ export function SuggestOnDay({
 
 // ---------- shopping list ----------
 
+type List = NonNullable<ReturnType<typeof api.useQuery<"list">>>;
+
+/** The list with your ticks that the server hasn't confirmed yet laid over it (client/instant.ts). */
+function withChecks(list: List, taps: Map<string, unknown>): List {
+  if (!taps.size) return list;
+  let done = 0;
+  const groups = list.groups.map((g) => ({
+    ...g,
+    items: g.items.map((i) => {
+      const on = taps.get(i.key);
+      const it = on === undefined || on === i.checked ? i : { ...i, checked: on as boolean };
+      if (it.checked) done++;
+      return it;
+    }),
+  }));
+  return { ...list, groups, done };
+}
+
 export function ListPage() {
-  const list = api.useQuery("list");
+  const live = api.useQuery("list");
+  const taps = useInstant("list", live, (key) => {
+    for (const g of live?.groups ?? []) for (const i of g.items) if (i.key === key) return i.checked;
+    return undefined;
+  });
+  const list = live && withChecks(live, taps);
   const add = api.useMutation("addItem");
-  const toggle = api.useMutation("toggleItem");
+  const setChecked = api.useMutation("setChecked");
   const removeItem = api.useMutation("removeItem");
   const clearChecked = api.useMutation("clearChecked");
   const [text, setText] = useState("");
@@ -1270,7 +1345,7 @@ export function ListPage() {
                   amount={it.amounts.join(" + ")}
                   detail={it.forMeals.join(", ")}
                   checked={it.checked}
-                  onToggle={() => void r.run(() => toggle(it.key))}
+                  onToggle={() => void r.run(() => tap("list", it.key, !it.checked, () => setChecked(it.key, !it.checked)))}
                   onRemove={() => void r.run(() => removeItem(it.key))}
                 />
               ))}
@@ -1292,7 +1367,9 @@ export function FamilyPage() {
   const [confirmReset, setConfirmReset] = useState(false);
   const [showQR, setShowQR] = useState(false);
   const r = useRunner();
-  if (me === undefined || !me.family) return <Loading />;
+  const auth = useUser();
+  // The invite link is never remembered on the device: it waits for sign-in and live data.
+  if (me === undefined || !me.family || auth.isLoading || !me.family.inviteCode) return <Loading />;
   const link = `${location.origin}/join/${me.family.inviteCode}`;
   return (
     <div class="flex flex-col gap-10">
@@ -1380,7 +1457,7 @@ export function FamilyPage() {
       </section>
 
       <section class="border-t border-line pt-6">
-        <Button type="button" variant="secondary" onClick={() => void signOut().then(() => location.assign("/"))}>
+        <Button type="button" variant="secondary" onClick={() => { forgetRemembered(); void signOut().then(() => location.assign("/")); }}>
           Sign out
         </Button>
       </section>
@@ -1402,18 +1479,40 @@ export function AppLoading() {
 }
 
 function FamilyLayout({ children }: { children: any }) {
-  const me = api.useQuery("me");
+  const me = useFamily();
   if (me === undefined)
     return <AppLoading />;
   if (!me.family) return <Redirect to="/" />;
-  return <AppFrame familyName={me.family.name}>{children}</AppFrame>;
+  return (
+    <PhotosProvider>
+      <AppFrame familyName={me.family.name}>{children}</AppFrame>
+    </PhotosProvider>
+  );
+}
+
+/** "me", remembered or live (a different family than last time drops the remembered data). */
+export function useFamily() {
+  return api.useQuery("me");
+}
+
+/**
+ * Sign-in state for screens that need a family. While sign-in is still answering, someone who has
+ * opened Fork on this device before is shown their remembered data at once (no splash); once it
+ * answers, a different person or nobody clears it.
+ */
+export function useMemberAuth() {
+  const auth = useUser();
+  useEffect(() => {
+    if (!auth.isLoading) settleUser(auth.signedIn ? ((auth as any).userId ?? null) : null);
+  }, [auth.isLoading, auth.signedIn, (auth as any).userId]);
+  return { ...auth, remembered: auth.isLoading && hasRemembered() };
 }
 
 export function MemberRoute({ children }: { children: any }) {
-  const auth = useUser();
-  if (auth.isLoading)
+  const auth = useMemberAuth();
+  if (auth.isLoading && !auth.remembered)
     return <AppLoading />;
-  if (!auth.signedIn) return <Redirect to="/" />;
+  if (!auth.isLoading && !auth.signedIn) return <Redirect to="/" />;
   return <FamilyLayout>{children}</FamilyLayout>;
 }
 
